@@ -133,6 +133,7 @@ input[readonly],input:disabled,select:disabled{opacity:.6;cursor:not-allowed}
   <div class="nav">
     <button id="n-home" onclick="go('home')"><span>🏠</span>Início</button>
     <button id="n-checkin" onclick="go('checkin')"><span>✅</span>Check-in</button>
+    <button id="n-run" onclick="go('run')"><span>🏃</span>Corrida</button>
     <button id="n-weight" onclick="go('weight')"><span>⚖️</span>Peso</button>
     <button id="n-evo" onclick="go('evo')"><span>📈</span>Evolução</button>
   </div>
@@ -233,8 +234,7 @@ async function sync(){
       if(!b.error){
         S.D = norm(b); await save(); progressed = true;
         if(profileIncomplete() && S.view!=='profile') go('profile');
-        else if(['home','photos','weight'].includes(S.view)) go(S.view);
-      }
+        else if(['home','photos','weight'].includes(S.view)) go(S.view);      }
     }
   } finally {
     S.syncing = false; setBadge();
@@ -284,7 +284,7 @@ function logout(){
   S.token=null; S.needLogin=false; lsSet('gt_token'); hide('app'); show('login');
 }
 
-const norm = D => { D.weights = D.weights || []; D.photos = D.photos || []; return D };
+const norm = D => { D.weights = D.weights || []; D.photos = D.photos || []; D.runs = D.runs || []; return D };
 async function loadLocal(){
   const d = (await idb.get('D:'+S.user).catch(()=>null)) || null;
   S.D = d ? norm(d) : null;
@@ -313,35 +313,43 @@ function nextWorkout(){
   const lw = w.find(x=>x.id===last.workout_id); if(!lw) return w[0];
   return w[num(lw.order_index) % w.length] || w[0];
 }
-function lastSets(eid){
+// Uma marcação por exercício. Registros antigos (uma linha por série) são resumidos:
+// carga = maior carga, séries = nº de linhas, reps = reps da série mais pesada, dificuldade = média.
+function entryOf(cid,eid){
+  const rows = setsOf(cid,eid); if(!rows.length) return null;
+  const one = rows.find(r => r.sets !== undefined && r.sets !== '' && num(r.sets) > 0);
+  if(one) return { weight:num(one.weight), sets:num(one.sets), reps:num(one.reps), difficulty:num(one.intensity) };
+  const top = rows.reduce((a,b)=> num(b.weight)>num(a.weight) ? b : a, rows[0]);
+  return { weight:num(top.weight), sets:rows.length, reps:num(top.reps),
+    difficulty:Math.round(rows.reduce((t,s)=>t+num(s.intensity),0)/rows.length*10)/10 };
+}
+function lastEntry(eid){
   const cur = currentCheckin();
-  if(cur){ const s = setsOf(cur.id,eid); if(s.length) return s }
-  for(const c of completed()){ const s = setsOf(c.id,eid); if(s.length) return s }
-  return [];
+  if(cur){ const e = entryOf(cur.id,eid); if(e) return e }
+  for(const c of completed()){ const e = entryOf(c.id,eid); if(e) return e }
+  return null;
 }
 function progression(eid){
   return S.D.checkins.filter(c=>c.checkout_time).sort((a,b)=>new Date(a.checkin_time)-new Date(b.checkin_time)).map(c=>{
-    const sets = setsOf(c.id,eid); if(!sets.length) return null;
-    return { date:c.date, sets, maxWeight:Math.max(...sets.map(s=>num(s.weight))),
-      avgIntensity:Math.round(sets.reduce((t,s)=>t+num(s.intensity),0)/sets.length*10)/10,
-      totalReps:sets.reduce((t,s)=>t+num(s.reps),0) };
+    const e = entryOf(c.id,eid); if(!e) return null;
+    return { date:c.date, weight:e.weight, sets:e.sets, reps:e.reps, difficulty:e.difficulty };
   }).filter(Boolean);
 }
 
 // ---------- roteador ----------
-const NAVMAP = {home:'home', checkin:'checkin', weight:'weight', evo:'evo', prog:'evo', wprog:'evo', photos:'evo'};
+const NAVMAP = {home:'home', checkin:'checkin', run:'run', weight:'weight', evo:'evo', prog:'evo', wprog:'evo', rprog:'evo', photos:'evo'};
 function go(v){
   if(profileIncomplete() && v!=='profile') v = 'profile';
   S.view = v;
-  ['home','checkin','weight','evo'].forEach(n => $('n-'+n).classList.toggle('on', n===NAVMAP[v]));
-  const m = {home:rHome, checkin:rCheckin, weight:rWeight, evo:rEvo, prog:rProg, wprog:rWProg, photos:rPhotos, settings:rSettings, profile:rProfile};
+  ['home','checkin','run','weight','evo'].forEach(n => $('n-'+n).classList.toggle('on', n===NAVMAP[v]));
+  const m = {home:rHome, checkin:rCheckin, run:rRun, weight:rWeight, evo:rEvo, prog:rProg, wprog:rWProg, rprog:rRunProg, photos:rPhotos, settings:rSettings, profile:rProfile};
   window.scrollTo(0,0); m[v]();
 }
 const view = h => { $('view').innerHTML = '<div class="fade">'+h+'</div>' };
 
 // ---------- início ----------
 function rHome(){
-  const cur = currentCheckin(), nx = nextWorkout(), lw = latestWeight();
+  const cur = currentCheckin(), nx = nextWorkout(), lw = latestWeight(), lr = S.D.runs.slice().sort(byDateDesc)[0];
   view(`
     ${cur ? `<div class="card" style="border-color:rgba(34,197,94,.5);margin-bottom:14px">
       <span class="pill ok">● Treino em andamento</span>
@@ -350,6 +358,8 @@ function rHome(){
     <div class="stack">
       <button class="card menu" onclick="go('checkin')"><div class="ico" style="background:rgba(255,122,26,.15)">🏋️</div>
         <div style="flex:1"><h3>Check-in</h3><div class="mu sm-t">${nx ? 'Próximo: Treino '+esc(nx.name) : 'Iniciar treino'}</div></div><span class="mu">›</span></button>
+      <button class="card menu" onclick="go('run')"><div class="ico" style="background:rgba(236,72,153,.15)">🏃</div>
+        <div style="flex:1"><h3>Corrida</h3><div class="mu sm-t">${lr ? 'Última: '+fmtKm(lr.distance_km)+' km em '+fmtDate(lr.date) : 'Registrar corrida na esteira'}</div></div><span class="mu">›</span></button>
       <button class="card menu" onclick="go('weight')"><div class="ico" style="background:rgba(34,197,94,.15)">⚖️</div>
         <div style="flex:1"><h3>Peso Corporal</h3><div class="mu sm-t">${lw ? 'Último: '+fmtKg(lw.weight_kg)+' kg em '+fmtDate(lw.date) : 'Lançar seu peso'}</div></div><span class="mu">›</span></button>
       <button class="card menu" onclick="go('evo')"><div class="ico" style="background:rgba(59,130,246,.15)">📈</div>
@@ -450,11 +460,100 @@ function removeWeight(date){
   S.D.weights = S.D.weights.filter(w=>w.date!==date); op('deleteWeight',{date}); rWProg();
 }
 
+// ---------- corrida (esteira) ----------
+const fmtDur = s => { s=Math.round(s); const h=Math.floor(s/3600), m=Math.floor(s%3600/60), x=s%60; return (h ? h+':'+String(m).padStart(2,'0') : m)+':'+String(x).padStart(2,'0') };
+const fmtKm = v => (Math.round(num(v)*100)/100).toFixed(2).replace('.',',');
+function runStats(km, secs){
+  if(!(km>0 && secs>0)) return null;
+  const p = Math.round(secs/km);
+  return { speed: km/(secs/3600), pace: Math.floor(p/60)+':'+String(p%60).padStart(2,'0') };
+}
+const fmtSpeed = v => (Math.round(v*10)/10).toFixed(1).replace('.',',');
+function rRun(){
+  const sorted = S.D.runs.slice().sort(byDateDesc), last = sorted[0], today = localDate();
+  const km = last ? num(last.distance_km) : 5, secs = last ? num(last.duration_s) : 1800;
+  view(`<h2>Corrida</h2>
+    <div class="row" style="margin-bottom:12px"><button class="btn sm">🏃 Esteira</button>
+      <button class="btn ghost sm" disabled style="opacity:.5">📍 Rua (GPS) · em breve</button></div>
+    <div class="card stack">
+      <label class="fld"><span>Data</span><input id="run_date" type="date" value="${today}" max="${today}"></label>
+      <div><div class="lbl" style="margin-top:0">Distância (km)</div>
+        <div class="stp"><button onclick="adjRun('run_km',-0.1,500)">−</button><input id="run_km" type="number" inputmode="decimal" step="0.01" value="${km.toFixed(2)}" oninput="runLive()"><button onclick="adjRun('run_km',0.1,500)">+</button></div></div>
+      <div class="grid2">
+        <div><div class="lbl" style="margin-top:0">Minutos</div><div class="stp"><button onclick="adjRun('run_min',-1,1439)">−</button><input id="run_min" type="number" inputmode="numeric" value="${Math.floor(secs/60)}" oninput="runLive()"><button onclick="adjRun('run_min',1,1439)">+</button></div></div>
+        <div><div class="lbl" style="margin-top:0">Segundos</div><div class="stp"><button onclick="adjRun('run_sec',-5,59)">−</button><input id="run_sec" type="number" inputmode="numeric" value="${secs%60}" oninput="runLive()"><button onclick="adjRun('run_sec',5,59)">+</button></div></div>
+      </div>
+      <div class="grid2">
+        <label class="fld"><span>Inclinação % (opcional)</span><input id="run_inc" type="number" inputmode="decimal" step="0.5" value="${last && last.incline!=='' ? esc(last.incline) : ''}"></label>
+        <label class="fld"><span>Calorias (opcional)</span><input id="run_cal" type="number" inputmode="numeric"></label>
+      </div>
+      <div id="run_stat" class="hist" style="text-align:center"></div>
+      <button class="btn" onclick="saveRunEntry()">Salvar corrida</button>
+    </div>
+    <h3 style="margin:20px 0 8px">Últimas corridas</h3>
+    <div class="stack">${sorted.slice(0,5).map(runRow).join('') || '<p class="mu sm-t">Nenhuma corrida registrada ainda.</p>'}</div>
+    ${sorted.length ? `<button class="btn ghost" style="margin-top:14px" onclick="go('rprog')">Ver evolução da corrida</button>` : ''}`);
+  runLive();
+}
+function runRow(r){
+  const st = runStats(num(r.distance_km), num(r.duration_s));
+  return `<div class="hist"><div class="row sp"><b>${fmtDate(r.date)}</b><b style="color:var(--ac)">${fmtKm(r.distance_km)} km</b></div>
+    <div class="mu sm-t" style="margin-top:2px">${fmtDur(r.duration_s)}${st ? ' · '+fmtSpeed(st.speed)+' km/h · '+st.pace+' /km' : ''}${r.incline!=='' && r.incline!=null ? ' · inclinação '+esc(r.incline)+'%' : ''}${r.calories!=='' && r.calories!=null ? ' · '+esc(r.calories)+' kcal' : ''}</div></div>`;
+}
+function adjRun(id, d, max){ const i=$(id); i.value = Math.min(max, Math.max(0, Math.round(((parseFloat(i.value)||0)+d)*100)/100)); runLive() }
+function runLive(){
+  const km = parseFloat($('run_km').value)||0, secs = (parseInt($('run_min').value)||0)*60 + (parseInt($('run_sec').value)||0), st = runStats(km, secs);
+  $('run_stat').innerHTML = st ? `Velocidade média <b style="color:var(--ac)">${fmtSpeed(st.speed)} km/h</b> &nbsp;·&nbsp; Ritmo <b style="color:var(--ac)">${st.pace} /km</b>` : '<span class="mu">Informe distância e tempo para ver a velocidade média</span>';
+}
+function saveRunEntry(){
+  const date = $('run_date').value, km = Math.round((parseFloat($('run_km').value)||0)*100)/100;
+  const secs = (parseInt($('run_min').value)||0)*60 + (parseInt($('run_sec').value)||0);
+  const inc = $('run_inc').value.trim(), cal = $('run_cal').value.trim();
+  if(!date || date>localDate()) return toast('Data inválida',true);
+  if(!(km>0 && km<=500)) return toast('Distância inválida',true);
+  if(!(secs>0 && secs<=86400)) return toast('Informe o tempo da corrida',true);
+  const st = runStats(km, secs); if(st.speed>45) return toast('Velocidade acima de 45 km/h: confira distância e tempo',true);
+  const r = { id:uuid(), date, kind:'esteira', duration_s:secs, distance_km:km, incline: inc===''?'':Number(inc), calories: cal===''?'':Number(cal) };
+  S.D.runs.push(r); op('saveRun', r);
+  toast('Corrida salva ✓'); rRun();
+}
+function removeRun(id){
+  if(!confirm('Excluir esta corrida?')) return;
+  S.D.runs = S.D.runs.filter(r=>r.id!==id); op('deleteRun',{id}); rRunProg();
+}
+let chartR = null;
+function rRunProg(){
+  const asc = S.D.runs.slice().sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  if(!asc.length) return view(`<button class="link" onclick="go('evo')" style="margin-bottom:10px">← Voltar</button><h2>Evolução Corrida</h2>
+    <div class="card mu" style="text-align:center">Nenhuma corrida registrada ainda.<div style="margin-top:12px"><button class="btn sm" onclick="go('run')">Registrar corrida</button></div></div>`);
+  const rows = asc.map(r => ({ r, st: runStats(num(r.distance_km), num(r.duration_s)) }));
+  const totKm = asc.reduce((t,r)=>t+num(r.distance_km),0), totS = asc.reduce((t,r)=>t+num(r.duration_s),0), all = runStats(totKm, totS);
+  view(`<button class="link" onclick="go('evo')" style="margin-bottom:10px">← Voltar</button><h2>Evolução Corrida</h2>
+    <div class="grid2" style="margin-bottom:12px">
+      <div class="card"><div class="mu xs-t">Distância total</div><div style="font-size:26px;font-weight:900;color:var(--ac)">${fmtKm(totKm)} km</div><div class="mu xs-t">${asc.length} corrida${asc.length>1?'s':''}</div></div>
+      <div class="card"><div class="mu xs-t">Velocidade média geral</div><div style="font-size:26px;font-weight:900">${all?fmtSpeed(all.speed):'-'} km/h</div><div class="mu xs-t">${all?all.pace+' /km':''}</div></div>
+    </div>
+    <div class="card"><canvas id="rch" height="220"></canvas></div>
+    <h3 style="margin:18px 0 8px">Histórico</h3>
+    <div class="stack">${asc.slice().reverse().map(r=>`${runRow(r)}<div style="text-align:right;margin:-6px 0 0"><button class="link xs-t" onclick="removeRun('${r.id}')">🗑️ excluir</button></div>`).join('')}</div>`);
+  if(chartR) chartR.destroy();
+  if(typeof Chart==='undefined') return;
+  chartR = new Chart($('rch'),{type:'line',data:{labels:rows.map(x=>shortDate(x.r.date)),datasets:[
+    {label:'Distância (km)',data:rows.map(x=>num(x.r.distance_km)),borderColor:'#ec4899',backgroundColor:'rgba(236,72,153,.15)',fill:true,tension:.3,yAxisID:'y'},
+    {label:'Velocidade média (km/h)',data:rows.map(x=>x.st?Math.round(x.st.speed*10)/10:null),borderColor:'#818cf8',tension:.3,yAxisID:'y1'}]},
+    options:{plugins:{legend:{labels:{color:'#9097a8'}}},scales:{
+      x:{ticks:{color:'#9097a8'},grid:{color:'#2a2e3b'}},
+      y:{ticks:{color:'#ec4899'},grid:{color:'#2a2e3b'}},
+      y1:{position:'right',ticks:{color:'#818cf8'},grid:{display:false}}}}});
+}
+
 // ---------- evolução ----------
 function rEvo(){
   view(`<h2>Evolução</h2><div class="stack">
     <button class="card menu" onclick="go('prog')"><div class="ico" style="background:rgba(255,122,26,.15)">🏋️</div>
       <div style="flex:1"><h3>Evolução Carga</h3><div class="mu sm-t">Gráficos por exercício</div></div><span class="mu">›</span></button>
+    <button class="card menu" onclick="go('rprog')"><div class="ico" style="background:rgba(236,72,153,.15)">🏃</div>
+      <div style="flex:1"><h3>Evolução Corrida</h3><div class="mu sm-t">Distância e velocidade média</div></div><span class="mu">›</span></button>
     <button class="card menu" onclick="go('wprog')"><div class="ico" style="background:rgba(34,197,94,.15)">⚖️</div>
       <div style="flex:1"><h3>Evolução Peso Corporal</h3><div class="mu sm-t">Gráfico e histórico do peso</div></div><span class="mu">›</span></button>
     <button class="card menu" onclick="go('photos')"><div class="ico" style="background:rgba(168,85,247,.15)">📸</div>
@@ -573,10 +672,10 @@ function rWorkoutList(){
     </div>
     <p class="mu sm-t" style="margin-bottom:8px">Toque no exercício que vai fazer:</p>
     <div class="stack">
-    ${ex.length ? ex.map(e=>`
+    ${ex.length ? ex.map(e=>{ const en = entryOf(c.id,e.id); return `
       <button class="card ex ${S.done[e.id]?'done':''}" onclick="openExercise('${e.id}')">
-        <div><h3>${esc(e.name)}</h3><div class="mu sm-t">${muscleChip(e)} ${esc(e.sets_count)} séries</div></div>
-        <span>${S.done[e.id]?'✅':'›'}</span></button>`).join('')
+        <div><h3>${esc(e.name)}</h3><div class="mu sm-t">${muscleChip(e)} ${en ? en.weight+' kg · '+en.sets+'×'+en.reps+' · dif. '+en.difficulty : esc(e.sets_count)+' séries'}</div></div>
+        <span>${S.done[e.id]?'✅':'›'}</span></button>`}).join('')
       : `<div class="card mu" style="text-align:center">Nenhum exercício neste treino.<br><button class="link" onclick="go('settings')">Cadastrar exercícios</button></div>`}
     </div>
     <button class="btn ok" style="margin-top:20px" onclick="doCheckout()">Fazer check-out ✓</button>
@@ -591,41 +690,39 @@ function doCheckout(){
 
 // ---------- exercício / séries ----------
 function openExercise(eid){
-  const c = currentCheckin(), e = S.D.exercises.find(x=>x.id===eid), last = lastSets(eid), n = num(e.sets_count);
-  let h = `<button class="link" onclick="rWorkoutList()" style="margin-bottom:10px">← Voltar</button>
-    <h2 style="margin-bottom:4px">${exLabel(e)}</h2><div class="mu sm-t">Valores pré-preenchidos com o último treino</div>`;
-  for(let i=1;i<=n;i++){
-    const l = last.find(s=>num(s.set_number)===i);
-    const w = l?num(l.weight):0, r = l?num(l.reps):0, it = l?num(l.intensity):2;
-    h += `<div class="setbox" id="set${i}" data-int="${it}">
-      <div class="row sp"><b style="color:var(--ac)">Série ${i}</b>
-        <span class="mu xs-t">${l?`Última: ${w} kg × ${r} · int. ${it}`:'Sem registro anterior'}</span></div>
+  const e = S.D.exercises.find(x=>x.id===eid), last = lastEntry(eid);
+  const w = last ? last.weight : 0, s = last ? last.sets : (num(e.sets_count) || 3), r = last ? last.reps : 0;
+  const d = last ? Math.min(5, Math.round(last.difficulty)) : 2;
+  view(`<button class="link" onclick="rWorkoutList()" style="margin-bottom:10px">← Voltar</button>
+    <h2 style="margin-bottom:4px">${exLabel(e)}</h2><div class="mu sm-t">Valores pré-preenchidos com o último treino</div>
+    <div class="setbox" id="ex1" data-int="${d}">
+      <div class="mu xs-t" style="margin-bottom:2px">${last ? `Última vez: ${last.weight} kg · ${last.sets}×${last.reps} · dificuldade ${last.difficulty}` : 'Sem registro anterior'}</div>
+      <div class="lbl">Carga (kg)</div>
+      <div class="stp"><button onclick="adj('wk',-1)">−</button><input id="wk" type="number" inputmode="decimal" value="${w}"><button onclick="adj('wk',1)">+</button></div>
       <div class="grid2">
-        <div><div class="lbl">Carga (kg)</div><div class="stp"><button onclick="adj('w${i}',-1)">−</button><input id="w${i}" type="number" inputmode="decimal" value="${w}"><button onclick="adj('w${i}',1)">+</button></div></div>
-        <div><div class="lbl">Repetições</div><div class="stp"><button onclick="adj('r${i}',-1)">−</button><input id="r${i}" type="number" inputmode="numeric" value="${r}"><button onclick="adj('r${i}',1)">+</button></div></div>
+        <div><div class="lbl">Séries</div><div class="stp"><button onclick="adj('sk',-1)">−</button><input id="sk" type="number" inputmode="numeric" value="${s}"><button onclick="adj('sk',1)">+</button></div></div>
+        <div><div class="lbl">Repetições</div><div class="stp"><button onclick="adj('rk',-1)">−</button><input id="rk" type="number" inputmode="numeric" value="${r}"><button onclick="adj('rk',1)">+</button></div></div>
       </div>
-      <div class="lbl">Intensidade (0 leve → 5 máxima) <b id="il${i}" style="color:var(--tx)">${INT_LABELS[it]}</b></div>
-      <div class="ints">${[0,1,2,3,4,5].map(v=>`<button data-v="${v}" onclick="setInt(${i},${v})" ${v===it?`class="on" style="background:${INT_COLORS[v]}"`:''}>${v}</button>`).join('')}</div>
-    </div>`;
-  }
-  h += `<button class="btn" style="margin-top:18px" onclick="saveExercise('${eid}',${n})">Salvar exercício ✓</button>`;
-  view(h); window.scrollTo(0,0);
+      <div class="lbl">Dificuldade (0 leve → 5 máxima) <b id="il" style="color:var(--tx)">${INT_LABELS[d]}</b></div>
+      <div class="ints">${[0,1,2,3,4,5].map(v=>`<button data-v="${v}" onclick="setInt(${v})" ${v===d?`class="on" style="background:${INT_COLORS[v]}"`:''}>${v}</button>`).join('')}</div>
+    </div>
+    <button class="btn" style="margin-top:18px" onclick="saveExercise('${eid}')">Salvar exercício ✓</button>`);
+  window.scrollTo(0,0);
 }
 function adj(id,d){ const i=$(id); i.value = Math.max(0, Math.round(((parseFloat(i.value)||0)+d)*100)/100) }
-function setInt(i,v){
-  const box=$('set'+i); box.dataset.int=v;
+function setInt(v){
+  const box=$('ex1'); box.dataset.int=v;
   box.querySelectorAll('.ints button').forEach(b=>{ const on=Number(b.dataset.v)===v; b.className=on?'on':''; b.style.background=on?INT_COLORS[v]:'' });
-  $('il'+i).textContent = INT_LABELS[v];
+  $('il').textContent = INT_LABELS[v];
 }
-function saveExercise(eid,n){
+function saveExercise(eid){
   const c = currentCheckin();
-  for(let i=1;i<=n;i++){
-    const weight=parseFloat($('w'+i).value)||0, reps=parseInt($('r'+i).value)||0, intensity=Number($('set'+i).dataset.int);
-    let s = S.D.sets.find(x=>x.checkin_id===c.id && x.exercise_id===eid && num(x.set_number)===i);
-    if(s){ s.weight=weight; s.reps=reps; s.intensity=intensity }
-    else S.D.sets.push({ id:uuid(), checkin_id:c.id, exercise_id:eid, set_number:i, weight, reps, intensity });
-    op('logSet', { checkinId:c.id, exerciseId:eid, setNumber:i, weight, reps, intensity });
-  }
+  const weight=parseFloat($('wk').value)||0, sets=parseInt($('sk').value)||0, reps=parseInt($('rk').value)||0, intensity=Number($('ex1').dataset.int);
+  if(sets<1) return toast('Informe o número de séries',true);
+  if(reps<1) return toast('Informe as repetições',true);
+  S.D.sets = S.D.sets.filter(x=>!(x.checkin_id===c.id && x.exercise_id===eid));
+  S.D.sets.push({ id:uuid(), checkin_id:c.id, exercise_id:eid, set_number:1, sets, weight, reps, intensity });
+  op('logSet', { checkinId:c.id, exerciseId:eid, setNumber:1, sets, weight, reps, intensity });
   S.done[eid]=true; toast('Exercício salvo ✓'); rWorkoutList();
 }
 
@@ -650,13 +747,13 @@ function progLoad(){
   if(!d.length){ out.innerHTML='<div class="card mu" style="text-align:center;margin-top:14px">Sem registros ainda para este exercício.</div>'; return }
   out.innerHTML = `<div class="card" style="margin-top:14px"><canvas id="ch" height="220"></canvas></div>
     <h3 style="margin:18px 0 8px">Histórico</h3><div class="stack">${d.slice().reverse().map(x=>`
-    <div class="hist"><div class="row sp"><b>${fmtDate(x.date)}</b><span><b style="color:var(--ac)">${x.maxWeight} kg</b> <span class="mu sm-t">· ${x.totalReps} reps</span></span></div>
-    <div>${x.sets.map(s=>`<span class="chip">${s.set_number}ª ${s.weight}kg×${s.reps} · ${s.intensity}</span>`).join('')}</div></div>`).join('')}</div>`;
+    <div class="hist"><div class="row sp"><b>${fmtDate(x.date)}</b><span><b style="color:var(--ac)">${x.weight} kg</b> <span class="mu sm-t">· ${x.sets}×${x.reps}</span></span></div>
+    <div><span class="chip">dificuldade ${x.difficulty}</span></div></div>`).join('')}</div>`;
   if(chart) chart.destroy();
   if(typeof Chart==='undefined') return;
   chart = new Chart($('ch'),{type:'line',data:{labels:d.map(x=>fmtDate(x.date).slice(0,5)),datasets:[
-    {label:'Carga máx. (kg)',data:d.map(x=>x.maxWeight),borderColor:'#ff7a1a',backgroundColor:'rgba(255,122,26,.15)',fill:true,tension:.3,yAxisID:'y'},
-    {label:'Intensidade média',data:d.map(x=>x.avgIntensity),borderColor:'#818cf8',tension:.3,yAxisID:'y1'}]},
+    {label:'Carga (kg)',data:d.map(x=>x.weight),borderColor:'#ff7a1a',backgroundColor:'rgba(255,122,26,.15)',fill:true,tension:.3,yAxisID:'y'},
+    {label:'Dificuldade',data:d.map(x=>x.difficulty),borderColor:'#818cf8',tension:.3,yAxisID:'y1'}]},
     options:{plugins:{legend:{labels:{color:'#9097a8'}}},scales:{
       x:{ticks:{color:'#9097a8'},grid:{color:'#2a2e3b'}},
       y:{ticks:{color:'#ff9a4d'},grid:{color:'#2a2e3b'}},
@@ -765,7 +862,7 @@ function manageEx(wid){
     <div class="card stack"><input id="en" list="exlist" autocomplete="off" placeholder="Nome do exercício (digite ou escolha)" oninput="pickEx()">
       <datalist id="exlist">${exerciseCatalog().map(n=>`<option value="${esc(n)}">`).join('')}</datalist>
       <select id="eg"><option value="">Região do corpo (opcional)</option>${MUSCLES.map(m=>`<option>${m}</option>`).join('')}</select>
-      <div class="row"><input id="es" type="number" inputmode="numeric" placeholder="Nº de séries" min="1" max="10"><button class="btn sm" onclick="addEx()">Adicionar</button></div></div>
+      <div class="row"><input id="es" type="number" inputmode="numeric" placeholder="Nº de séries (sugerido)" min="1" max="10"><button class="btn sm" onclick="addEx()">Adicionar</button></div></div>
     <div class="stack" style="margin-top:14px">${ex.map(e=>`<div class="card row sp"><div><b>${esc(e.name)}</b> ${muscleChip(e)}<div class="mu sm-t">${esc(e.sets_count)} séries</div></div>
       <button class="ibtn" onclick="delEx('${e.id}')">🗑️</button></div>`).join('')||'<p class="mu">Nenhum exercício ainda.</p>'}</div>`);
 }
