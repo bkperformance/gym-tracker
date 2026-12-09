@@ -1,4 +1,4 @@
-const CACHE = 'gymtracker-v4';
+const CACHE = 'gymtracker-v5';
 const SHELL = ['./', 'index.html', 'manifest.json', 'icon.svg', 'chart.umd.min.js', 'whobmi.js'];
 
 self.addEventListener('install', e => {

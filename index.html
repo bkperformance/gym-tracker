@@ -310,8 +310,8 @@ const setsOf = (cid,eid) => S.D.sets.filter(s=>s.checkin_id===cid && s.exercise_
 function nextWorkout(){
   const w = workouts(); if(!w.length) return null;
   const last = completed()[0]; if(!last) return w[0];
-  const lw = w.find(x=>x.id===last.workout_id); if(!lw) return w[0];
-  return w[num(lw.order_index) % w.length] || w[0];
+  const i = w.findIndex(x=>x.id===last.workout_id); if(i<0) return w[0];
+  return w[(i+1) % w.length];
 }
 // Uma marcação por exercício. Registros antigos (uma linha por série) são resumidos:
 // carga = maior carga, séries = nº de linhas, reps = reps da série mais pesada, dificuldade = média.
